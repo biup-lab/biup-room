@@ -5,7 +5,7 @@ const ID = window.GOOGLE_CLIENT_ID || "", SCOPE = "https://www.googleapis.com/au
 const BOX = "비업 상황실 저장", KEY = "biup-room-key", $ = s => document.querySelector(s);
 const ls = { get(k){ try{ return JSON.parse(localStorage.getItem(k)); }catch{ return null; } }, set(k, v){ try{ v ? localStorage.setItem(k, JSON.stringify(v)) : localStorage.removeItem(k); }catch{} } };
 const err = code => Object.assign(new Error(code), {code});
-let tok = ls.get(KEY), opened = false;
+let tok = ls.get(KEY), opened = false, turning = false;
 const alive = () => tok && tok.exp > Date.now() + 30000;
 
 /* 로그인: 구글 화면으로 갔다가 이 주소로 돌아온다. 한 번 허용한 뒤에는 묻지 않고 바로 돌아온다 */
@@ -13,7 +13,7 @@ const HERE = location.origin + location.pathname.replace(/index\.html$/, ""), ss
 function login(quiet){
   const state = [...crypto.getRandomValues(new Uint8Array(16))].map(x => x.toString(16).padStart(2, "0")).join(""), hint = ls.get(KEY + "-me")?.m; ss.set(KEY + "-state", state);
   const p = new URLSearchParams({client_id:ID, redirect_uri:HERE, response_type:"token", scope:SCOPE, state, include_granted_scopes:"false", ...(hint ? {login_hint:hint} : {}), ...(quiet ? {prompt:"none"} : hint ? {} : {prompt:"select_account"})});
-  location.assign("https://accounts.google.com/o/oauth2/v2/auth?" + p); return new Promise(() => {});
+  turning = true; keepPos(); location.assign("https://accounts.google.com/o/oauth2/v2/auth?" + p); return new Promise(() => {});
 }
 let back = "";
 (() => { // 돌아온 직후: 받은 열쇠를 챙기고 주소에서 바로 지운다
@@ -24,8 +24,8 @@ let back = "";
   tok = {t:h.get("access_token"), exp:Date.now() + (+h.get("expires_in") || 3600) * 1000}; ls.set(KEY, tok); back = "ok";
 })();
 function banner(){
-  let b = $("#relog"); if(alive() || !opened) return b?.remove(); if(b) return;
-  b = document.createElement("div"); b.id = "relog"; b.innerHTML = '<span>한 시간이 지나 구글 연결이 쉬고 있어요. 적은 글은 이 기기에 남아 있어요.</span><button type="button">이어서 쓰기</button>'; b.querySelector("button").onclick = () => login(true); document.body.append(b);
+  let b = $("#relog"); if(alive() || !opened || turning) return b?.remove(); if(b) return;
+  b = document.createElement("div"); b.id = "relog"; b.innerHTML = '<span>구글 연결이 쉬고 있어서 지난번 내용을 보여드려요. 적은 글은 이 기기에 남아 있어요.</span><button type="button">이어서 쓰기</button>'; b.querySelector("button").onclick = () => login(!/ask|scope|no/.test(back)); document.body.append(b);
 }
 setInterval(banner, 20000);
 
@@ -44,16 +44,17 @@ const RUN = {
   get_values:i => values(i.spreadsheetId, i.range),
   async list_events(i){ const z = t => /Z|[+-]\d\d:\d\d$/.test(t) ? t : t + "+09:00", out = []; let p = ""; for(let n = 0; n < 5; n++){ const j = await api(`https://www.googleapis.com/calendar/v3/calendars/${enc(i.calendarId || "primary")}/events?singleEvents=true&orderBy=startTime&maxResults=250&timeZone=Asia/Seoul&timeMin=${enc(z(i.startTime))}&timeMax=${enc(z(i.endTime))}${p}`); out.push(...(j.items || []).filter(e => e.status !== "cancelled")); if(!j.nextPageToken) break; p = "&pageToken=" + enc(j.nextPageToken); } return {events:out}; }
 };
-const watches = new Set();
-const pull = w => RUN[w.tool](w.input).then(v => { w.at = Date.now(); w.cb({type:"data", result:{structuredContent:v}}); }, e => w.cb({type:"error", error:{code:e.code || "busy"}}));
+const watches = new Set(), dayMonth = () => new Intl.DateTimeFormat("en-CA", {timeZone:"Asia/Seoul", year:"numeric", month:"2-digit"}).format(new Date()).slice(0, 7);
+const evKey = w => w.tool === "list_events" ? KEY + "-ev-" + (w.input.calendarId ? "h" : "m") + w.input.startTime.slice(0, 7) : "";
+const pull = w => turning ? Promise.resolve() : RUN[w.tool](w.input).then(v => { w.at = Date.now(); if(evKey(w)){ const now = dayMonth(); if(evKey(w).endsWith(now) || w.input.calendarId) ls.set(evKey(w), {events:v.events.map(e => ({summary:e.summary, description:(e.description || "").slice(0, 40), start:e.start, end:e.end}))}); } w.cb({type:"data", result:{structuredContent:v}}); }, e => w.cb({type:"error", error:{code:e.code || "busy"}}));
 const mcp = {
   callTool:async (s, tool, input) => ({structuredContent:await RUN[tool](input)}),
-  watchTool(s, tool, input, cb, o = {}){ const w = {s, tool, input, cb, every:o.refetchInterval || 0, at:0}; watches.add(w); pull(w); return () => watches.delete(w); },
+  watchTool(s, tool, input, cb, o = {}){ const w = {s, tool, input, cb, every:o.refetchInterval || 0, at:0}; watches.add(w); const old = evKey(w) && ls.get(evKey(w)); if(old) setTimeout(() => { if(!w.at) cb({type:"data", result:{structuredContent:old}}); }, 0); if(alive()) pull(w); return () => watches.delete(w); },
   invalidate:s => Promise.all([...watches].filter(w => w.s === s).map(pull))
 };
 function wake(){ if(!alive()) return banner(); for(const w of watches) if(!w.at || (w.every && Date.now() - w.at > w.every - 1000)) pull(w); load().catch(() => {}); dispatchEvent(new Event("web-wake")); }
 setInterval(() => { if(!document.hidden && alive()) wake(); }, 60000);
-document.addEventListener("visibilitychange", () => { if(document.hidden || !opened) return; alive() ? wake() : navigator.onLine !== false && login(true); });
+document.addEventListener("visibilitychange", () => { if(document.hidden || !opened) return; alive() ? wake() : navigator.onLine !== false && !/ask|scope|no/.test(back) ? login(true) : banner(); });
 
 /* 저장소: 본인 드라이브의 시트 한 장. A 이름, B 고친 시각, C부터 내용 */
 const TAB = "저장", CUT = 45000; let box = "", docs = new Map(), subs = new Set(), chain = Promise.resolve(), loaded = false, writing = 0;
@@ -61,7 +62,7 @@ async function findBox(){ const c = ls.get(KEY + "-box"); if(c?.id) return c.id;
 async function load(){
   if(writing) return; const v = (await values(box, TAB + "!A1:Z")).values || [], m = new Map(); if(writing) return;
   v.forEach((r, i) => { if(!i || !r[0]) return; try{ const d = JSON.parse(r.slice(2).join("")), o = m.get(r[0]); if(!o || (+r[1] || 0) >= o.up) m.set(r[0], {row:i + 1, up:+r[1] || 0, d, w:r.length}); }catch{} });
-  docs = m; loaded = true; for(const f of subs) f();
+  docs = m; loaded = true; ls.set(KEY + "-docs", [...docs]); for(const f of subs) f();
 }
 async function write(path, v){
   const s = JSON.stringify(v), parts = []; for(let i = 0; i < s.length; i += CUT) parts.push(s.slice(i, i + CUT));
@@ -70,13 +71,13 @@ async function write(path, v){
   const w = line.length; while(o && line.length < o.w) line.push("");
   if(o) await api(`${SH}${enc(box)}/values/${enc(`'${TAB}'!A${o.row}`)}?valueInputOption=RAW`, {method:"PUT", body:JSON.stringify({values:[line]})});
   else { const r = await api(`${SH}${enc(box)}/values/${enc(`'${TAB}'!A1`)}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, {method:"POST", body:JSON.stringify({values:[line]})}); o = {row:+(r.updates?.updatedRange || "").match(/!\$?A\$?(\d+)/)?.[1] || 0}; }
-  docs.set(path, {row:o.row, up:now, d:JSON.parse(s), w}); for(const f of subs) f();
+  docs.set(path, {row:o.row, up:now, d:JSON.parse(s), w}); ls.set(KEY + "-docs", [...docs]); for(const f of subs) f();
 }
 const snap = (id, v) => ({id, exists:!!v, data:() => v && JSON.parse(JSON.stringify(v)), metadata:{fromCache:false}});
 const listen = f => { subs.add(f); if(loaded) setTimeout(f, 0); return () => subs.delete(f); };
 const db = {
   collection:c => { const q = {limit:() => q, orderBy:() => q, onSnapshot:f => listen(() => f({metadata:{fromCache:false}, docs:[...docs].filter(([k]) => k.startsWith(c + "/")).map(([k, v]) => snap(k.slice(c.length + 1), v.d))}))}; return q; },
-  doc:p => ({get:async () => snap(p, docs.get(p)?.d), set:v => { if(p.startsWith("snap/")) return Promise.resolve(); const run = async () => { writing++; try{ await write(p, v); } finally{ writing--; } }, j = chain.then(run, run); chain = j.catch(() => {}); return j; }, onSnapshot:f => listen(() => f(snap(p, docs.get(p)?.d)))})
+  doc:p => ({get:async () => snap(p, p.startsWith("snap/") ? ls.get(KEY + "-" + p) : docs.get(p)?.d), set:v => { if(p.startsWith("snap/")){ ls.set(KEY + "-" + p, v); return Promise.resolve(); } const run = async () => { writing++; try{ await write(p, v); } finally{ writing--; } }, j = chain.then(run, run); chain = j.catch(() => {}); return j; }, onSnapshot:f => listen(() => f(snap(p, docs.get(p)?.d)))})
 };
 
 /* 시트 고르기 */
@@ -84,23 +85,35 @@ window.WEB = {
   values, alive,
   search:async q => (await api(`https://www.googleapis.com/drive/v3/files?pageSize=30&orderBy=viewedByMeTime desc,modifiedTime desc&fields=files(id,name,modifiedTime)&q=${enc(`mimeType = 'application/vnd.google-apps.spreadsheet' and trashed = false${q ? ` and name contains '${q.replace(/[\\']/g, "\\$&")}'` : ""}`)}`)).files.filter(f => f.id !== box),
   tabs:async id => { const j = await api(SH + enc(id) + "?fields=properties.title,sheets.properties(title,hidden)"); return {title:j.properties.title, tabs:j.sheets.map(s => s.properties).filter(s => !s.hidden).map(s => s.title)}; },
-  logout(){ for(const k of ["", "-box", "-me"]) ls.set(KEY + k, null); ls.set(KEY + "-out", 1); location.replace(HERE); }
+  pos:() => { const p = ls.get(KEY + "-pos"); return p && p.tall === innerHeight > innerWidth ? p.a : []; }, map:null,
+  logout(){ WEB.map = null; for(const k of Object.keys(localStorage)) if(k.startsWith(KEY)) ls.set(k, null); ls.set(KEY + "-out", 1); location.replace(HERE); }
 };
 window.claude = {use:async n => n === "mcp" ? mcp : n === "db" ? db : null};
 
 /* 여는 순서: 로그인 → 저장 시트 → 앱 */
 const say = (t, b = "구글로 열기", busy = false) => { $("#gmsg").textContent = t; const x = $("#gin"); x.textContent = b; x.disabled = busy; };
+function keepPos(){ const m = window.WEB?.map; if(m?.size > 20) ls.set(KEY + "-pos", {tall:innerHeight > innerWidth, a:[...m].map(([k, v]) => [k, {x:Math.round(v.x), y:Math.round(v.y)}])}); }
+addEventListener("pagehide", keepPos); document.addEventListener("visibilitychange", () => { if(document.hidden) keepPos(); });
+const run = () => new Promise((ok, no) => { opened = true; $("#gate").hidden = true; $("#app").hidden = false; const s = document.createElement("script"); s.src = "app.js?v=" + document.documentElement.dataset.v; s.onload = ok; s.onerror = () => no(err("busy")); document.body.append(s); });
+async function read(){ // 저장 시트에서 설정과 노트를 읽는다
+  for(let n = 0; ; n++) try{ box = await findBox(); const c = (await values(box, "설정!A1:B50")).values || [], cfg = Object.fromEntries(c.slice(1).filter(r => r[0] && r[1]).map(r => [r[0], JSON.parse(r[1])])); ls.set(KEY + "-cfg", cfg); window.CFG ||= cfg; break; }catch(e){ if(n || e.code !== "tool_error") throw e; ls.set(KEY + "-box", null); }
+  await load(); ls.set(KEY + "-out", null); if(!ls.get(KEY + "-me")) api("https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)").then(j => ls.set(KEY + "-me", {m:j.user.emailAddress}), () => {});
+}
 async function open(){
-  say("", "여는 중", true);
-  try{
-    for(let n = 0; ; n++) try{ box = await findBox(); const c = (await values(box, "설정!A1:B50")).values || []; window.CFG = Object.fromEntries(c.slice(1).filter(r => r[0] && r[1]).map(r => [r[0], JSON.parse(r[1])])); break; }catch(e){ if(n || e.code !== "tool_error") throw e; ls.set(KEY + "-box", null); }
-    await load(); opened = true; ls.set(KEY + "-out", null); if(!ls.get(KEY + "-me")) api("https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)").then(j => ls.set(KEY + "-me", {m:j.user.emailAddress}), () => {});
-    await new Promise((ok, no) => { const s = document.createElement("script"); s.src = "app.js?v=" + document.documentElement.dataset.v; s.onload = ok; s.onerror = () => no(err("busy")); document.body.append(s); });
-    $("#gate").remove(); $("#app").hidden = false; dispatchEvent(new Event("resize"));
-  }catch(e){ opened = false; if(e.code === "nobox"){ tok = null; ls.set(KEY, null); ls.set(KEY + "-me", null); } say({needs_reauth:"로그인 시간이 지났어요. 다시 눌러 주세요.", nobox:"이 구글 계정에는 상황실 자료가 없어요. 시트를 쓰시는 계정으로 다시 열어 주세요."}[e.code] ?? "구글이 잠시 응답하지 않아요. 다시 눌러 주세요."); }
+  $("#gate").hidden = false; say("", "여는 중", true);
+  try{ await read(); await run(); }
+  catch(e){ opened = false; $("#gate").hidden = false; $("#app").hidden = true; if(e.code === "nobox"){ tok = null; ls.set(KEY, null); ls.set(KEY + "-me", null); } say({needs_reauth:"로그인 시간이 지났어요. 다시 눌러 주세요.", nobox:"이 구글 계정에는 상황실 자료가 없어요. 시트를 쓰시는 계정으로 다시 열어 주세요."}[e.code] ?? "구글이 잠시 응답하지 않아요. 다시 눌러 주세요."); }
+}
+async function warm(){ // 한 번 연 기기: 지난번 내용으로 바로 열고, 새 내용은 뒤에서 읽는다
+  window.CFG = ls.get(KEY + "-cfg"); docs = new Map(ls.get(KEY + "-docs") || []); loaded = true; box = ls.get(KEY + "-box")?.id || ""; turning = !alive() && !back && navigator.onLine !== false;
+  await run(); if(alive()) return read().catch(() => {}); if(turning) setTimeout(() => document.hidden ? (turning = false) : login(true), 350); else banner();
 }
 const MSG = {scope:"네모 칸을 모두 켜고 허용해 주셔야 시트와 달력을 읽을 수 있어요.", no:"허용이 끝나지 않았어요. 다시 눌러 주세요.", again:"로그인을 다시 한 번 눌러 주세요."};
 $("#gin").onclick = () => { if(!ID) return say("구글 로그인 연결을 준비하고 있어요."); say("", "구글로 가는 중", true); login(); };
 addEventListener("pageshow", e => { if(e.persisted && !opened) say(""); });
-if(alive()) open(); else if(MSG[back]) say(MSG[back]); else if(!back && ls.get(KEY + "-me") && !ls.get(KEY + "-out")){ say("", "여는 중", true); login(true); }
+if(ls.get(KEY + "-cfg") && ls.get(KEY + "-me") && !ls.get(KEY + "-out")) warm();
+else if(alive()) open(); else { $("#gate").hidden = false; if(MSG[back]) say(MSG[back]); else if(!back && ls.get(KEY + "-me") && !ls.get(KEY + "-out")){ say("", "여는 중", true); login(true); } }
+
+/* 앱 파일을 기기에 두어 바로 뜨게 하고, 새로 올린 것이 있으면 여는 즉시 바꾼다 */
+const born = Date.now(); if("serviceWorker" in navigator){ navigator.serviceWorker.register("sw.js", {updateViaCache:"none"}).catch(() => {}); navigator.serviceWorker.addEventListener("message", e => { if(e.data === "new" && Date.now() - born < 9000 && !turning && !document.querySelector("textarea:focus,input:focus")){ keepPos(); location.reload(); } }); }
 })();

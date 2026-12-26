@@ -162,7 +162,7 @@ function graphData(center, depth){ // center 가 있으면 그 둘레만
 }
 let graphs = [];
 function graph(cv, opt){ // opt: center, depth, pick(k), open(k)
-  const c = cv.getContext("2d"); const PO = opt.pos || POS, make = () => opt.data ? opt.data(cv.getBoundingClientRect()) : graphData(opt.center, opt.depth), M = !!opt.data; let D = make(), W = 0, H = 0, z = 1, ox = 0, oy = 0, al = 1, hot = -1, sel = -1, raf = 0, fit = true, dead = false; const pt = new Map(); let drag = -1, moved = 0, pinch = 0;
+  const c = cv.getContext("2d"); const PO = opt.pos || POS, make = () => opt.data ? opt.data(cv.getBoundingClientRect()) : graphData(opt.center, opt.depth), M = !!opt.data; let D = make(), W = 0, H = 0, z = 1, ox = 0, oy = 0, al = 1, hot = -1, sel = -1, raf = 0, fit = true, dead = false; if(M && PO.size > 60) al = .1; const pt = new Map(); let drag = -1, moved = 0, pinch = 0;
   const still = matchMedia("(prefers-reduced-motion:reduce)").matches;
   const size = () => { const b = cv.getBoundingClientRect(), d = devicePixelRatio || 1; if(!b.width) return; W = b.width; H = b.height; cv.width = W * d; cv.height = H * d; kick(); };
   function tick(){
@@ -439,7 +439,7 @@ function tree7(){ // 카테고리 → 갈래 → 작업 또는 페이지
 }
 const numOf = x => (x.items?.length || 0) + (x.notes?.length || 0);
 /* 옵시디언처럼 움직이는 점: 가운데 이름 → 카테고리 → 갈래 → 작업 하나하나 */
-const MPOS = new Map();
+const MPOS = new Map(WEB.pos()); WEB.map = MPOS;
 const SPOT = {tall:{브랜드:[0,-1], 오늘:[-.9,-.47], 일:[1,-.45], 자동화:[-1,.14], 나:[1,.3], 공부:[-.85,.78], AI:[.45,.95]}, wide:{브랜드:[1,-.25], 오늘:[.12,-1], 일:[-.52,-.95], 나:[-1,-.12], 공부:[-.72,.88], AI:[.08,1], 자동화:[.72,.95]}}; // 세로·가로 화면에서 카테고리가 머무는 자리
 function mindData(box){
   const S = tree7(), V = [], E = [], X = [], at = new Map(), nb = new Map(), kids = new Map(), show = t => st.g.mdone !== false || phase(t) !== "done";
@@ -723,7 +723,7 @@ function start(old){
     const slow = setTimeout(() => { if(!ready.notes) toast("저장된 노트를 불러오는 데 오래 걸리고 있어요"); }, 10000);
     const sub = (name, map, key) => db.collection(name).limit(2000).onSnapshot(s => { clearTimeout(slow); const seen = new Set(); for(const x of s.docs){ const v = x.data(); if(!v?.[key]) continue; seen.add(v[key]); const j = jobs.get(name + "/" + (key === "id" ? v.id : hashId(v.key))), o = map.get(v[key]); if(j || (o && (o.updated || 0) > (v.updated || 0))) continue; map.set(v[key], {...v}); } if(!s.metadata?.fromCache){ if(!ready[name]){ ready[name] = true; if(ready.notes && ready.memos) recover(); const t = $(".ed[disabled]"); if(t) shown = ""; } } paint(); }, () => { toast("저장된 노트를 읽지 못했어요. 앱을 다시 열어 주세요."); });
     sub("notes", mine, "id"); sub("memos", memos, "key"); db.collection("cal").limit(2000).onSnapshot(s => { for(const x of s.docs){ const v = x.data(), o = cals.get(v?.id); if(v?.id && !jobs.has("cal/" + v.id) && (o?.updated || 0) <= (v.updated || 0)) cals.set(v.id, {...v}); } paint(); }, () => {}); db.collection("work").limit(2000).onSnapshot(s => { for(const x of s.docs){ const v = x.data(), o = works.get(v?.day); if(v?.day && !jobs.has("work/" + v.day) && (o?.updated || 0) <= (v.updated || 0)) works.set(v.day, {...v}); } paint(); }, () => {}); db.doc("state/stars").onSnapshot(s => { if(s.exists && !jobs.has("state/stars")){ stars = [...(s.data().keys || [])]; paint(); } }, () => {});
-    xsStart();
+    for(const k in SRC) restore(k); xsStart();
   });
   use("mcp").then(m => { mcp = m; if(!m) for(const k in SRC) fail(k, 0, {code:"off"}); else for(const k in SRC) watch(k, 0); if(m) readCal(TODAY().slice(0, 7)); });
   addEventListener("pagehide", commit); document.addEventListener("visibilitychange", () => { if(document.hidden) flushAll(); }); let w = small(); addEventListener("resize", () => { if(w !== small()){ w = small(); st.left = false; if(w) st.right = false; render(true); } });

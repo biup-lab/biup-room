@@ -5,29 +5,33 @@ const ID = window.GOOGLE_CLIENT_ID || "", SCOPE = "https://www.googleapis.com/au
 const BOX = "비업 상황실 저장", KEY = "biup-room-key", $ = s => document.querySelector(s);
 const ls = { get(k){ try{ return JSON.parse(localStorage.getItem(k)); }catch{ return null; } }, set(k, v){ try{ v ? localStorage.setItem(k, JSON.stringify(v)) : localStorage.removeItem(k); }catch{} } };
 const err = code => Object.assign(new Error(code), {code});
-let tok = ls.get(KEY), client = null, wait = null, opened = false;
+let tok = ls.get(KEY), opened = false;
 const alive = () => tok && tok.exp > Date.now() + 30000;
 
-/* 로그인 */
-function gsi(){ return window.google?.accounts?.oauth2 ? Promise.resolve() : new Promise((ok, no) => { const t = Date.now(), f = () => window.google?.accounts?.oauth2 ? ok() : Date.now() - t > 12000 ? no(err("offline")) : setTimeout(f, 80); f(); }); }
-function login(){ // 반드시 누른 자리에서 부른다
-  if(wait) return wait;
-  wait = gsi().then(() => new Promise((ok, no) => {
-    client ||= google.accounts.oauth2.initTokenClient({client_id:ID, scope:SCOPE, prompt:"", callback:() => {}});
-    client.callback = r => { if(r.error || !r.access_token) return no(err("needs_reauth")); if(!google.accounts.oauth2.hasGrantedAllScopes(r, ...SCOPE.split(" "))) return no(err("scope")); tok = {t:r.access_token, exp:Date.now() + (+r.expires_in || 3600) * 1000}; ls.set(KEY, tok); banner(); ok(); };
-    client.error_callback = () => no(err("closed")); client.requestAccessToken();
-  })).finally(() => { wait = null; });
-  return wait;
+/* 로그인: 구글 화면으로 갔다가 이 주소로 돌아온다. 한 번 허용한 뒤에는 묻지 않고 바로 돌아온다 */
+const HERE = location.origin + location.pathname.replace(/index\.html$/, ""), ss = { get(k){ try{ return sessionStorage.getItem(k); }catch{ return null; } }, set(k, v){ try{ v ? sessionStorage.setItem(k, v) : sessionStorage.removeItem(k); }catch{} } };
+function login(quiet){
+  const state = [...crypto.getRandomValues(new Uint8Array(16))].map(x => x.toString(16).padStart(2, "0")).join(""), hint = ls.get(KEY + "-me")?.m; ss.set(KEY + "-state", state);
+  const p = new URLSearchParams({client_id:ID, redirect_uri:HERE, response_type:"token", scope:SCOPE, state, include_granted_scopes:"false", ...(hint ? {login_hint:hint} : {}), ...(quiet ? {prompt:"none"} : hint ? {} : {prompt:"select_account"})});
+  location.assign("https://accounts.google.com/o/oauth2/v2/auth?" + p); return new Promise(() => {});
 }
+let back = "";
+(() => { // 돌아온 직후: 받은 열쇠를 챙기고 주소에서 바로 지운다
+  if(!/[#&](access_token|error)=/.test(location.hash)) return; const h = new URLSearchParams(location.hash.slice(1)); history.replaceState(null, "", HERE);
+  const want = ss.get(KEY + "-state"); ss.set(KEY + "-state", null); if(!want || h.get("state") !== want) return void (back = "again");
+  if(h.get("error")) return void (back = /interaction|login|consent|account/.test(h.get("error")) ? "ask" : "no");
+  const got = (h.get("scope") || "").split(" "); if(!SCOPE.split(" ").every(x => got.includes(x))) return void (back = "scope");
+  tok = {t:h.get("access_token"), exp:Date.now() + (+h.get("expires_in") || 3600) * 1000}; ls.set(KEY, tok); back = "ok";
+})();
 function banner(){
   let b = $("#relog"); if(alive() || !opened) return b?.remove(); if(b) return;
-  b = document.createElement("div"); b.id = "relog"; b.innerHTML = '<span>한 시간이 지나 구글 연결이 쉬고 있어요. 적은 글은 이 기기에 남아 있어요.</span><button type="button">이어서 쓰기</button>'; b.querySelector("button").onclick = () => login().then(wake, () => {}); document.body.append(b);
+  b = document.createElement("div"); b.id = "relog"; b.innerHTML = '<span>한 시간이 지나 구글 연결이 쉬고 있어요. 적은 글은 이 기기에 남아 있어요.</span><button type="button">이어서 쓰기</button>'; b.querySelector("button").onclick = () => login(true); document.body.append(b);
 }
 setInterval(banner, 20000);
 
 /* 구글에 묻기 */
 async function api(url, o = {}){
-  if(!alive()){ if(navigator.userActivation?.isActive && opened) await login(); else { banner(); throw err("needs_reauth"); } }
+  if(!alive()){ banner(); throw err("needs_reauth"); }
   let r; try{ r = await fetch(url, {...o, headers:{Authorization:"Bearer " + tok.t, ...(o.body ? {"Content-Type":"application/json"} : {})}, referrerPolicy:"no-referrer"}); }catch{ throw err("busy"); }
   if(r.status === 401){ tok = null; ls.set(KEY, null); banner(); throw err("needs_reauth"); }
   if(!r.ok) throw err(r.status === 429 || r.status >= 500 ? "busy" : "tool_error");
@@ -49,7 +53,7 @@ const mcp = {
 };
 function wake(){ if(!alive()) return banner(); for(const w of watches) if(!w.at || (w.every && Date.now() - w.at > w.every - 1000)) pull(w); load().catch(() => {}); dispatchEvent(new Event("web-wake")); }
 setInterval(() => { if(!document.hidden && alive()) wake(); }, 60000);
-document.addEventListener("visibilitychange", () => { if(!document.hidden && opened) wake(); });
+document.addEventListener("visibilitychange", () => { if(document.hidden || !opened) return; alive() ? wake() : navigator.onLine !== false && login(true); });
 
 /* 저장소: 본인 드라이브의 시트 한 장. A 이름, B 고친 시각, C부터 내용 */
 const TAB = "저장", CUT = 45000; let box = "", docs = new Map(), subs = new Set(), chain = Promise.resolve(), loaded = false, writing = 0;
@@ -80,7 +84,7 @@ window.WEB = {
   values, alive,
   search:async q => (await api(`https://www.googleapis.com/drive/v3/files?pageSize=30&orderBy=viewedByMeTime desc,modifiedTime desc&fields=files(id,name,modifiedTime)&q=${enc(`mimeType = 'application/vnd.google-apps.spreadsheet' and trashed = false${q ? ` and name contains '${q.replace(/[\\']/g, "\\$&")}'` : ""}`)}`)).files.filter(f => f.id !== box),
   tabs:async id => { const j = await api(SH + enc(id) + "?fields=properties.title,sheets.properties(title,hidden)"); return {title:j.properties.title, tabs:j.sheets.map(s => s.properties).filter(s => !s.hidden).map(s => s.title)}; },
-  logout(){ const t = tok?.t; ls.set(KEY, null); ls.set(KEY + "-box", null); try{ google.accounts.oauth2.revoke(t, () => location.reload()); setTimeout(() => location.reload(), 1500); }catch{ location.reload(); } }
+  logout(){ for(const k of ["", "-box", "-me"]) ls.set(KEY + k, null); ls.set(KEY + "-out", 1); location.replace(HERE); }
 };
 window.claude = {use:async n => n === "mcp" ? mcp : n === "db" ? db : null};
 
@@ -90,11 +94,13 @@ async function open(){
   say("", "여는 중", true);
   try{
     for(let n = 0; ; n++) try{ box = await findBox(); const c = (await values(box, "설정!A1:B50")).values || []; window.CFG = Object.fromEntries(c.slice(1).filter(r => r[0] && r[1]).map(r => [r[0], JSON.parse(r[1])])); break; }catch(e){ if(n || e.code !== "tool_error") throw e; ls.set(KEY + "-box", null); }
-    await load(); opened = true;
+    await load(); opened = true; ls.set(KEY + "-out", null); if(!ls.get(KEY + "-me")) api("https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)").then(j => ls.set(KEY + "-me", {m:j.user.emailAddress}), () => {});
     await new Promise((ok, no) => { const s = document.createElement("script"); s.src = "app.js?v=" + document.documentElement.dataset.v; s.onload = ok; s.onerror = () => no(err("busy")); document.body.append(s); });
     $("#gate").remove(); $("#app").hidden = false; dispatchEvent(new Event("resize"));
-  }catch(e){ opened = false; say({needs_reauth:"", nobox:"이 구글 계정에는 상황실 자료가 없어요. 시트를 쓰시는 계정으로 다시 열어 주세요.", offline:"인터넷 연결을 확인해 주세요."}[e.code] ?? "구글이 잠시 응답하지 않아요. 다시 눌러 주세요."); }
+  }catch(e){ opened = false; if(e.code === "nobox"){ tok = null; ls.set(KEY, null); ls.set(KEY + "-me", null); } say({needs_reauth:"로그인 시간이 지났어요. 다시 눌러 주세요.", nobox:"이 구글 계정에는 상황실 자료가 없어요. 시트를 쓰시는 계정으로 다시 열어 주세요."}[e.code] ?? "구글이 잠시 응답하지 않아요. 다시 눌러 주세요."); }
 }
-const enter = () => { if(!ID) return say("구글 로그인 연결을 준비하고 있어요."); login().then(open, e => say(e.code === "scope" ? "네모 칸을 모두 켜고 허용해 주셔야 시트와 달력을 읽을 수 있어요." : e.code === "offline" ? "인터넷 연결을 확인해 주세요." : "로그인이 끝나지 않았어요. 다시 눌러 주세요.")); };
-$("#gin").onclick = enter; if(alive()) open();
+const MSG = {scope:"네모 칸을 모두 켜고 허용해 주셔야 시트와 달력을 읽을 수 있어요.", no:"허용이 끝나지 않았어요. 다시 눌러 주세요.", again:"로그인을 다시 한 번 눌러 주세요."};
+$("#gin").onclick = () => { if(!ID) return say("구글 로그인 연결을 준비하고 있어요."); say("", "구글로 가는 중", true); login(); };
+addEventListener("pageshow", e => { if(e.persisted && !opened) say(""); });
+if(alive()) open(); else if(MSG[back]) say(MSG[back]); else if(!back && ls.get(KEY + "-me") && !ls.get(KEY + "-out")){ say("", "여는 중", true); login(true); }
 })();

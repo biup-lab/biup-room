@@ -11,3 +11,4 @@ addEventListener("fetch", e => {
   if(e.request.mode === "navigate"){ e.respondWith(caches.match("./", {cacheName:BOX}).then(r => r || fetch(e.request))); e.waitUntil(new Promise(r => setTimeout(r, 700)).then(fresh).then(async n => { if(n) for(const c of await clients.matchAll()) c.postMessage("new"); }).catch(() => {})); }
   else e.respondWith(caches.match(e.request, {cacheName:BOX}).then(r => r || fetch(e.request)));
 });
+addEventListener("message", e => { if(e.data === "check") e.waitUntil(fresh().catch(() => {}).then(async () => { const t = await (await caches.match("./", {cacheName:BOX}))?.text(); e.ports[0]?.postMessage((t?.match(/data-v="(\d+)"/) || [])[1] || ""); })); });

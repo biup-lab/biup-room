@@ -54,7 +54,7 @@ const mcp = {
 };
 function wake(){ if(!alive()) return banner(); for(const w of watches) if(!w.at || (w.every && Date.now() - w.at > w.every - 1000)) pull(w); load().catch(() => {}); dispatchEvent(new Event("web-wake")); }
 setInterval(() => { if(!document.hidden && alive()) wake(); }, 60000);
-document.addEventListener("visibilitychange", () => { if(document.hidden || !opened) return; alive() ? wake() : navigator.onLine !== false && !/ask|scope|no/.test(back) ? login(true) : banner(); });
+document.addEventListener("visibilitychange", () => { if(document.hidden || !opened) return; if(alive()){ wake(); newer().then(n => n && !typing() && swap()); return; } navigator.onLine !== false && !/ask|scope|no/.test(back) ? login(true) : banner(); });
 
 /* 저장소: 본인 드라이브의 시트 한 장. A 이름, B 고친 시각, C부터 내용 */
 const TAB = "저장", CUT = 45000; let box = "", docs = new Map(), subs = new Set(), chain = Promise.resolve(), loaded = false, writing = 0;
@@ -111,9 +111,24 @@ async function warm(){ // 한 번 연 기기: 지난번 내용으로 바로 열�
 const MSG = {scope:"네모 칸을 모두 켜고 허용해 주셔야 시트와 달력을 읽을 수 있어요.", no:"허용이 끝나지 않았어요. 다시 눌러 주세요.", again:"로그인을 다시 한 번 눌러 주세요."};
 $("#gin").onclick = () => { if(!ID) return say("구글 로그인 연결을 준비하고 있어요."); say("", "구글로 가는 중", true); login(); };
 addEventListener("pageshow", e => { if(e.persisted && !opened) say(""); });
-if(ls.get(KEY + "-cfg") && ls.get(KEY + "-me") && !ls.get(KEY + "-out")) warm();
-else if(alive()) open(); else { $("#gate").hidden = false; if(MSG[back]) say(MSG[back]); else if(!back && ls.get(KEY + "-me") && !ls.get(KEY + "-out")){ say("", "여는 중", true); login(true); } }
+
 
 /* 앱 파일을 기기에 두어 바로 뜨게 하고, 새로 올린 것이 있으면 여는 즉시 바꾼다 */
-const born = Date.now(); if("serviceWorker" in navigator){ navigator.serviceWorker.register("sw.js", {updateViaCache:"none"}).catch(() => {}); navigator.serviceWorker.addEventListener("message", e => { if(e.data === "new" && Date.now() - born < 9000 && !turning && !document.querySelector("textarea:focus,input:focus")){ keepPos(); location.reload(); } }); }
+const born = Date.now(), typing = () => turning || document.querySelector("textarea:focus,input:focus");
+if("serviceWorker" in navigator){ navigator.serviceWorker.register("sw.js", {updateViaCache:"none"}).catch(() => {}); navigator.serviceWorker.addEventListener("message", e => { if(e.data === "new" && Date.now() - born < 9000 && !typing()) swap(); }); }
+function newer(){ // 새로 올린 화면이 있는지 묻는다
+  const c = navigator.serviceWorker?.controller; if(!c) return Promise.resolve(false);
+  return new Promise(ok => { const h = new MessageChannel(); h.port1.onmessage = e => ok(!!e.data && e.data !== document.documentElement.dataset.v); c.postMessage("check", [h.port2]); setTimeout(() => ok(false), 8000); });
+}
+function swap(){ keepPos(); ss.set(KEY + "-told", "새 화면으로 바꿨어요"); location.reload(); }
+WEB.told = () => { const t = ss.get(KEY + "-told"); ss.set(KEY + "-told", null); return t; };
+WEB.at = () => Math.max(0, ...[...watches].map(w => w.at));
+WEB.refresh = async () => { // 새 화면 확인 + 시트와 달력 다시 읽기
+  if(navigator.onLine === false) return "인터넷이 연결되지 않았어요";
+  if(!alive()){ ss.set(KEY + "-told", "새로 읽었어요"); login(!/ask|scope|no/.test(back)); return ""; }
+  const [n] = await Promise.all([newer(), ...[...watches].map(w => (w.at = 0, pull(w))), load().catch(() => {})]); if(n){ swap(); return ""; }
+  return [...watches].some(w => !w.at) ? "일부를 읽지 못했어요. 잠시 뒤 다시 눌러 주세요" : "새로 읽었어요. 지금 화면이 최신이에요";
+};
+if(ls.get(KEY + "-cfg") && ls.get(KEY + "-me") && !ls.get(KEY + "-out")) warm();
+else if(alive()) open(); else { $("#gate").hidden = false; if(MSG[back]) say(MSG[back]); else if(!back && ls.get(KEY + "-me") && !ls.get(KEY + "-out")){ say("", "여는 중", true); login(true); } }
 })();
